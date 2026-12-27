@@ -56,7 +56,10 @@ fn lazy_iterators_snapshot_rules() {
         let temporary = Segmenter::default();
         temporary.sentences(text)
     };
-    assert_eq!(sentences.collect::<Vec<_>>(), ["Sunset Blvd.", "Then stop."]);
+    assert_eq!(
+        sentences.collect::<Vec<_>>(),
+        ["Sunset Blvd.", "Then stop."]
+    );
 }
 
 #[test]
@@ -108,7 +111,10 @@ fn unicode_punctuation_is_opt_in() {
     for (text, expected) in [
         ("こんにちは。次です！", ["こんにちは。", "次です！"]),
         ("「本当？」はい。", ["「本当？」", "はい。"]),
-        ("آپ کیسے ہیں؟ میں ٹھیک ہوں۔", ["آپ کیسے ہیں؟", "میں ٹھیک ہوں۔"]),
+        (
+            "آپ کیسے ہیں؟ میں ٹھیک ہوں۔",
+            ["آپ کیسے ہیں؟", "میں ٹھیک ہوں۔"],
+        ),
         ("नमस्ते। कैसे हैं?", ["नमस्ते।", "कैसे हैं?"]),
         ("真的吗？！当然。", ["真的吗？！", "当然。"]),
     ] {
@@ -120,7 +126,10 @@ fn unicode_punctuation_is_opt_in() {
 fn punctuation_and_non_boundary_tokens() {
     assert_eq!(
         split("Visit example.com or email hi@example.com. Next use v1.2.3."),
-        ["Visit example.com or email hi@example.com.", "Next use v1.2.3."]
+        [
+            "Visit example.com or email hi@example.com.",
+            "Next use v1.2.3."
+        ]
     );
     assert_eq!(split("Wait……?! Next."), ["Wait……?!", "Next."]);
     assert_eq!(split("{Done.} Next."), ["{Done.}", "Next."]);
@@ -136,8 +145,25 @@ fn long_dotted_token() {
 #[test]
 fn utf8_span_invariants() {
     let fragments = [
-        "", " ", "\r\n", "\u{2029}", "A", "é", "🙂", "؟", "。", "!", ".", "…", "“", "”", "}",
-        "p.m.", "مرحبا", "日本語", "1.2.3",
+        "",
+        " ",
+        "\r\n",
+        "\u{2029}",
+        "A",
+        "é",
+        "🙂",
+        "؟",
+        "。",
+        "!",
+        ".",
+        "…",
+        "“",
+        "”",
+        "}",
+        "p.m.",
+        "مرحبا",
+        "日本語",
+        "1.2.3",
     ];
     for bits in 0..8 {
         let seg = Segmenter::default().with_options(SegmenterOptions {
@@ -163,7 +189,9 @@ fn utf8_span_invariants() {
                     assert!(text[end..].chars().all(char::is_whitespace));
                     assert_eq!(
                         chars,
-                        text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>()
+                        text.chars()
+                            .filter(|ch| !ch.is_whitespace())
+                            .collect::<String>()
                     );
                     assert_eq!(seg.span_iter(&text).collect::<Vec<_>>(), spans);
                     assert_eq!(
