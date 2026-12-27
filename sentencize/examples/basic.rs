@@ -24,5 +24,8 @@ fn main() {
     custom.add_abbreviation("blvd");
     let address = "Turn at Sunset Blvd. Then stop.";
     println!("default: {:?}", sentencize::split(address));
-    println!("custom:  {:?}", custom.sentences(address).collect::<Vec<_>>());
+    println!(
+        "custom:  {:?}",
+        custom.sentences(address).collect::<Vec<_>>()
+    );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sentencize"
-version = "0.1.0"
+version = "0.1.1"
 description = "Rule-based sentence boundary detection: split text into sentences with abbreviation, decimal, ellipsis and quote handling. Zero dependencies."
 readme = "README.md"
 keywords = ["nlp", "sentence", "segmentation", "tokenizer", "text"]
@@ -15,11 +15,17 @@ documentation = "https://docs.rs/sentencize"
 include = [
     "src/**/*.rs",
     "examples/**/*.rs",
+    "tests/**/*.rs",
+    "benches/**/*.rs",
     "README.md",
     "CHANGELOG.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
 ]
+
+[[bench]]
+name = "segmentation"
+harness = false
 
 [dependencies]
 

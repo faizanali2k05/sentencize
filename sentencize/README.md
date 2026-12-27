@@ -9,10 +9,12 @@ zero-dependency answer to the segmentation step usually delegated to Python
 (`nltk` / `pysbd`) in document, RAG and LLM-chunking pipelines.
 
 - **Zero dependencies**, `#![forbid(unsafe_code)]`, builds on Rust 1.75+.
-- **Lossless**: returns byte spans into the original text, so you can map a
-  sentence back to its exact position in the source document.
-- **Allocation-light**: sentences are borrowed `&str` slices, not copies.
-- **Configurable**: bring your own abbreviation list, or extend the built-in one.
+- **UTF-8-safe offsets**: map sentences back to their original byte positions.
+  Only surrounding whitespace is omitted.
+- **Lazy and allocation-light**: iterate borrowed `&str` slices or byte spans
+  without building a list first.
+- **Configurable**: custom abbreviations, optional lowercase and paragraph
+  boundaries, plus common Unicode sentence punctuation.
 
 ## Installation
 
@@ -24,7 +26,7 @@ Or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-sentencize = "0.1"
+sentencize = "0.1.1"
 ```
 
 ## Quick start
@@ -52,9 +54,11 @@ applies rules for the classic pitfalls:
 | Multiple terminators | `Really?! Yes!!! Ok.` | 3 sentences |
 | Quotes after a terminator | `He said "Stop." She refused.` | 2 sentences |
 
-A period only ends a sentence when it is followed by whitespace and a plausible
-sentence opener (an uppercase letter, a digit, or an opening quote/bracket) —
-which is what keeps `e.g. apples` and `Sunset Blvd. Then` from being mis-split.
+By default, a possible boundary requires end-of-input or whitespace followed
+by a plausible opener (uppercase letter, digit, opening quote/bracket). Titles
+and initials suppress single-period boundaries; contextual abbreviations such
+as `etc.` and `p.m.` can end a sentence before a clear opener, such as `Then`
+or `He`. Dotted tokens without spaces are not split internally.
 
 ## Byte spans
 
@@ -74,6 +78,45 @@ assert_eq!(&text[spans[0].0..spans[0].1], "One.");
 assert_eq!(&text[spans[1].0..spans[1].1], "Two!");
 ```
 
+## Lazy iteration
+
+Get the first sentence without scanning the rest of the document:
+
+```rust
+use sentencize::Segmenter;
+
+let text = "First sentence. Second sentence.";
+let seg = Segmenter::default();
+assert_eq!(seg.sentences(text).next(), Some("First sentence."));
+assert_eq!(seg.span_iter(text).next(), Some((0, 15)));
+```
+
+`span_iter` yields byte offsets without allocating a span vector. Iterators
+snapshot the segmenter's configuration and borrow the text, not the segmenter.
+
+## Optional boundary rules
+
+```rust
+use sentencize::{Segmenter, SegmenterOptions};
+
+let seg = Segmenter::default().with_options(SegmenterOptions {
+    lowercase_boundaries: true,
+    paragraph_boundaries: true,
+    unicode_boundaries: true,
+});
+assert_eq!(seg.sentences("first. second!").collect::<Vec<_>>(),
+           ["first.", "second!"]);
+assert_eq!(seg.sentences("こんにちは。次です！").collect::<Vec<_>>(),
+           ["こんにちは。", "次です！"]);
+assert_eq!(seg.sentences("عنوان\n\nاگلا پیراگراف۔").collect::<Vec<_>>(),
+           ["عنوان", "اگلا پیراگراف۔"]);
+```
+
+All three options default to `false`. Unicode mode recognizes `。！？؟۔।॥`,
+including without following whitespace; paragraph mode recognizes blank lines
+and Unicode paragraph separators. Lowercase mode may split dialogue tags or
+ellipses that are not actual sentence boundaries.
+
 ## Custom abbreviations
 
 The built-in list covers common English titles, months, weekdays, units and
@@ -89,8 +132,10 @@ let sentences: Vec<&str> = seg.sentences("Turn at Sunset Blvd. Then stop.").coll
 assert_eq!(sentences, ["Turn at Sunset Blvd. Then stop."]);
 ```
 
-Or replace the list entirely with [`Segmenter::new`], which takes any iterator
-of lowercase abbreviations written *without* their trailing period.
+Or replace the list entirely with [`Segmenter::new`](https://docs.rs/sentencize/latest/sentencize/struct.Segmenter.html#method.new).
+Entries are normalized to lowercase, with surrounding whitespace and trailing
+periods removed (`" BLVD. "` works). Explicit custom abbreviations always
+suppress single-period boundaries, even when a contextual default would split.
 
 ## API
 
@@ -100,24 +145,42 @@ of lowercase abbreviations written *without* their trailing period.
 | `Segmenter::default()` | Segmenter with the built-in abbreviation list. |
 | `Segmenter::new(abbrs)` | Segmenter with a caller-supplied abbreviation list. |
 | `Segmenter::add_abbreviation(a)` | Add one abbreviation to an existing segmenter. |
-| `Segmenter::sentences(text)` | Iterator of `&str` sentence slices. |
+| `Segmenter::sentences(text)` | Lazy iterator of borrowed `&str` sentence slices. |
+| `Segmenter::span_iter(text)` | Lazy iterator of `(start, end)` UTF-8 byte spans. |
+| `Segmenter::with_options(opts)` | Configure optional boundary rules. |
+| `Segmenter::options()` | Read current options. |
+| `SegmenterOptions` | Lowercase, paragraph, and Unicode boundary settings. |
 | `Segmenter::spans(text)` | `Vec<(usize, usize)>` byte spans into the original text. |
 
-Reuse a single `Segmenter` across many documents — building the default one
-allocates its abbreviation set, so constructing it per call is wasteful.
+Default segmenters share a cached abbreviation set; custom changes are
+copy-on-write. Reuse a segmenter when processing many documents with the same rules.
 
 ## Example
 
 ```sh
-cargo run --example basic
+cargo run -p sentencize --example basic
 ```
+
+## Tests and benchmark
+
+```sh
+cargo test -p sentencize --locked
+cargo bench -p sentencize --bench segmentation --locked
+```
+
+The benchmark reports throughput for repeated English sentences and a long
+dotted token. Results depend on your machine. Tests also check span invariants
+across combinations of UTF-8 text and optional rules.
 
 ## Scope
 
 `sentencize` targets English prose with rule-based heuristics. It is
 deliberately not a statistical model: no training data, no dependencies, fully
-deterministic output. Text in other Latin-script languages generally works, but
-the abbreviation list is English by default.
+deterministic output. It cannot disambiguate every abbreviation, quotation,
+initial, or sentence ending. ASCII punctuation without separating whitespace
+is intentionally conservative to avoid splitting decimals, URLs, and versions.
+Unicode mode is punctuation-based, not full multilingual tokenization. The
+built-in abbreviation list remains English.
 
 ## License
 

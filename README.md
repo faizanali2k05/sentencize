@@ -4,7 +4,8 @@
 [![docs.rs](https://docs.rs/sentencize/badge.svg)](https://docs.rs/sentencize)
 
 Rule-based sentence boundary detection for English text — pure Rust, zero
-dependencies, no `unsafe`.
+dependencies, no `unsafe`. Supports lazy sentence and UTF-8 span iteration,
+custom abbreviations, and optional paragraph and Unicode punctuation rules.
 
 ```sh
 cargo add sentencize
@@ -32,6 +33,8 @@ The crate itself lives in [`sentencize/`](sentencize/) — see its
     ├── README.md           crate documentation (shown on crates.io)
     ├── examples/
     │   └── basic.rs
+    ├── tests/             regression and UTF-8 invariant tests
+    ├── benches/           dependency-free benchmark
     └── src/
         └── lib.rs
 ```
@@ -40,7 +43,10 @@ The crate itself lives in [`sentencize/`](sentencize/) — see its
 
 ```sh
 cargo build --workspace
-cargo test --workspace
+cargo test --workspace --locked
+cargo bench -p sentencize --bench segmentation --locked
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run -p sentencize --example basic
 cargo doc -p sentencize --open
 ```
