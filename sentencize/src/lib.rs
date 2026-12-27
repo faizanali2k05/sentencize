@@ -11,8 +11,8 @@
 //! - closing quotes and brackets after terminators (`He said "Go."`)
 //! - initials (`J. R. R. Tolkien`)
 //!
-//! The splitter returns byte spans into the original text, so it is lossless
-//! and allocation-light.
+//! The splitter returns byte spans into the original text, omitting only
+//! surrounding whitespace. Iterators scan lazily without copying sentence text.
 //!
 //! # Quick start
 //!
@@ -60,8 +60,8 @@
 //! # Custom abbreviations
 //!
 //! Extend the built-in list with [`Segmenter::add_abbreviation`], or replace it
-//! wholesale with [`Segmenter::new`]. Entries are lowercase and written without
-//! their trailing period:
+//! wholesale with [`Segmenter::new`]. Entries are normalized to lowercase, with surrounding whitespace and
+//! trailing periods removed:
 //!
 //! ```
 //! use sentencize::Segmenter;
@@ -76,49 +76,95 @@
 //!
 //! These are deterministic heuristics tuned for English prose — no model, no
 //! training data, no dependencies. Other Latin-script languages generally work,
-//! but the default abbreviation list is English.
+//! but the default abbreviation list is English. Optional lowercase, paragraph,
+//! and Unicode punctuation rules are available through [`SegmenterOptions`].
+//! Sentence detection remains heuristic, especially around ambiguous abbreviations.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    iter::FusedIterator,
+    sync::{Arc, OnceLock},
+};
 
-/// Common English abbreviations that do not end a sentence.
+/// Common English abbreviations that normally cannot end a sentence.
 const DEFAULT_ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "rev", "hon", "gen", "col", "sgt", "capt",
-    "lt", "gov", "sen", "rep", "pres", "supt", "det", "vs", "etc", "e.g", "i.e", "cf", "al",
-    "inc", "ltd", "co", "corp", "dept", "univ", "assn", "bros", "no", "vol", "pp", "fig", "figs",
-    "approx", "est", "min", "max", "misc", "avg", "dist", "ed", "eds", "trans", "jan", "feb",
-    "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mon", "tue", "wed",
-    "thu", "fri", "sat", "sun", "a.m", "p.m", "u.s", "u.k", "u.n", "ph.d", "b.a", "m.a", "d.c",
+    "lt", "gov", "sen", "rep", "pres", "supt", "det", "vs", "e.g", "i.e", "cf", "al", "dept", "univ",
+    "assn", "bros", "no", "vol", "pp", "fig", "figs", "approx", "est", "min", "max", "misc", "avg",
+    "dist", "ed", "eds", "trans", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+    "oct", "nov", "dec", "mon", "tue", "wed", "thu", "fri", "sat", "sun",
 ];
 
-/// A configurable sentence segmenter.
+// These abbreviations can occur at the end of a sentence. Use a conservative
+// list of sentence-starting words instead of splitting before every capital.
+const CONTEXTUAL_ABBREVIATIONS: &[&str] = &[
+    "etc", "inc", "ltd", "co", "corp", "a.m", "p.m", "u.s", "u.k", "u.n", "ph.d", "b.a", "m.a", "d.c",
+];
+
+const SENTENCE_STARTERS: &[&str] = &[
+    "I", "He", "She", "We", "They", "It", "You", "This", "That", "These", "Those", "Then",
+    "However", "Meanwhile", "Next", "Finally", "Afterward", "Therefore", "But", "The", "A", "An",
+];
+
+/// Optional boundary rules. All options are disabled by default.
 ///
-/// Construct via [`Segmenter::default`] for the built-in English rules, or
-/// customize the abbreviation list with [`Segmenter::new`] /
-/// [`Segmenter::add_abbreviation`].
+/// The English default is conservative about lowercase sentence openers and
+/// unpunctuated paragraph breaks. Options are independent and can be combined.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SegmenterOptions {
+    /// Allow lowercase alphabetic openers after punctuation and whitespace.
+    ///
+    /// This can also split dialogue tags and mid-sentence ellipses.
+    pub lowercase_boundaries: bool,
+    /// Treat blank lines and Unicode paragraph separators as sentence boundaries,
+    /// even when the preceding paragraph has no terminal punctuation.
+    pub paragraph_boundaries: bool,
+    /// Recognize common Japanese, Chinese, Arabic, Urdu and Indic terminators
+    /// (。！？؟۔।॥), including when no following whitespace is present.
+    ///
+    /// This is punctuation-based support, not language-specific NLP.
+    pub unicode_boundaries: bool,
+}
+
+/// A configurable, reusable sentence segmenter.
+///
+/// The default English abbreviation set is shared between instances. Clones
+/// share the set until modified, and existing iterators retain their rules.
 #[derive(Clone, Debug)]
 pub struct Segmenter {
-    /// Lowercased abbreviations, stored without a trailing period.
-    abbreviations: HashSet<String>,
+    abbreviations: Arc<HashSet<String>>,
+    contextual_defaults: bool,
+    options: SegmenterOptions,
 }
 
 impl Default for Segmenter {
     fn default() -> Self {
+        static ABBREVIATIONS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         Self {
-            abbreviations: DEFAULT_ABBREVIATIONS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            abbreviations: Arc::clone(ABBREVIATIONS.get_or_init(|| {
+                Arc::new(
+                    DEFAULT_ABBREVIATIONS
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect(),
+                )
+            })),
+            contextual_defaults: true,
+            options: SegmenterOptions::default(),
         }
     }
 }
 
 impl Segmenter {
-    /// Creates a segmenter with a caller-supplied abbreviation list
-    /// (lowercase, without trailing periods). Use `Segmenter::default()` for
-    /// the built-in English list.
+    /// Creates a segmenter with a caller-supplied abbreviation list instead
+    /// of the built-in English list. Abbreviations are case-insensitive and
+    /// may include trailing periods or surrounding whitespace.
+    ///
+    /// Custom abbreviations always suppress single-period boundaries.
     #[must_use]
     pub fn new<I, S>(abbreviations: I) -> Self
     where
@@ -126,164 +172,238 @@ impl Segmenter {
         S: Into<String>,
     {
         Self {
-            abbreviations: abbreviations.into_iter().map(Into::into).collect(),
+            abbreviations: Arc::new(
+                abbreviations
+                    .into_iter()
+                    .map(|s| normalize_abbreviation(&s.into()))
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            ),
+            contextual_defaults: false,
+            options: SegmenterOptions::default(),
         }
     }
 
-    /// Adds an abbreviation (lowercase, without the trailing period).
+    /// Adds a case-insensitive abbreviation, ignoring surrounding whitespace
+    /// and trailing periods. Empty entries are ignored.
+    ///
+    /// Explicitly adding an abbreviation overrides any contextual default rule.
     pub fn add_abbreviation(&mut self, abbr: impl Into<String>) -> &mut Self {
-        self.abbreviations.insert(abbr.into());
+        let abbr = normalize_abbreviation(&abbr.into());
+        if !abbr.is_empty() {
+            Arc::make_mut(&mut self.abbreviations).insert(abbr);
+        }
         self
     }
 
-    /// Returns the byte spans `(start, end)` of each sentence in `text`.
+    /// Returns a segmenter configured with the supplied boundary options.
+    #[must_use]
+    pub fn with_options(mut self, options: SegmenterOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Returns the current boundary options.
+    #[must_use]
+    pub fn options(&self) -> SegmenterOptions {
+        self.options
+    }
+
+    /// Lazily iterates over the whitespace-trimmed byte spans of sentences.
+    ///
+    /// The iterator borrows only the text and snapshots the segmenter's rules.
+    /// Every span is nonempty, nonoverlapping, and on UTF-8 character boundaries.
+    #[must_use]
+    pub fn span_iter<'a>(&self, text: &'a str) -> SpanIter<'a> {
+        SpanIter {
+            segmenter: self.clone(),
+            text,
+            cursor: 0,
+        }
+    }
+
+    /// Collects the byte spans `(start, end)` of each sentence in `text`.
     /// Spans are trimmed of surrounding whitespace and never overlap.
     #[must_use]
     pub fn spans(&self, text: &str) -> Vec<(usize, usize)> {
-        let bytes = text.as_bytes();
-        let mut spans = Vec::new();
-        let mut start = 0usize;
-
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            let is_terminator = b == b'.' || b == b'!' || b == b'?';
-            // U+2026 HORIZONTAL ELLIPSIS (e2 80 a6)
-            let is_unicode_ellipsis =
-                text.is_char_boundary(i) && text[i..].starts_with('\u{2026}');
-
-            if !is_terminator && !is_unicode_ellipsis {
-                i += 1;
-                continue;
-            }
-
-            // Consume runs of terminators: "...", "?!", "!!!".
-            let mut end = i;
-            if is_unicode_ellipsis {
-                end += '\u{2026}'.len_utf8();
-            }
-            while end < bytes.len() && matches!(bytes[end], b'.' | b'!' | b'?') {
-                end += 1;
-            }
-
-            if bytes[i] == b'.' && end - i == 1 && !self.period_ends_sentence(text, i) {
-                i = end;
-                continue;
-            }
-
-            // Include closing quotes/brackets that follow the terminator.
-            while end < bytes.len() {
-                let rest = &text[end..];
-                let close = ['"', '\'', ')', ']', '\u{201d}', '\u{2019}', '\u{00bb}']
-                    .iter()
-                    .find(|&&c| rest.starts_with(c));
-                match close {
-                    Some(c) => end += c.len_utf8(),
-                    None => break,
-                }
-            }
-
-            // A boundary requires end-of-text, or whitespace followed by a
-            // plausible sentence opener (uppercase, digit, quote, bracket).
-            if end >= bytes.len() {
-                push_span(&mut spans, text, start, end);
-                start = end;
-                i = end;
-                continue;
-            }
-            let next_non_ws = text[end..]
-                .char_indices()
-                .find(|(_, c)| !c.is_whitespace());
-            let had_ws = text[end..]
-                .chars()
-                .next()
-                .is_some_and(char::is_whitespace);
-            match next_non_ws {
-                Some((off, c))
-                    if had_ws
-                        && (c.is_uppercase()
-                            || c.is_ascii_digit()
-                            || "\"'([\u{201c}\u{2018}\u{00ab}".contains(c)) =>
-                {
-                    // Ellipsis followed by a lowercase word was already
-                    // excluded by the uppercase check above.
-                    push_span(&mut spans, text, start, end);
-                    start = end + off;
-                    i = start;
-                }
-                _ => {
-                    i = end;
-                }
-            }
-        }
-        if start < bytes.len() {
-            push_span(&mut spans, text, start, bytes.len());
-        }
-        spans
+        self.span_iter(text).collect()
     }
 
-    /// Iterates over sentences as `&str` slices of `text`.
+    /// Lazily iterates over sentences as borrowed `&str` slices of `text`.
+    ///
+    /// No span vector is created; callers can stop after the first sentence.
     pub fn sentences<'a>(&self, text: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.spans(text)
-            .into_iter()
-            .map(move |(s, e)| &text[s..e])
+        self.span_iter(text).map(move |(s, e)| &text[s..e])
     }
 
-    /// Decides whether the single period at byte `pos` can end a sentence.
-    fn period_ends_sentence(&self, text: &str, pos: usize) -> bool {
-        let before = &text[..pos];
-
-        // Token immediately preceding the period.
-        let token_start = before
-            .rfind(|c: char| c.is_whitespace() || "\"'([\u{201c}\u{2018}".contains(c))
-            .map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-        let token = &before[token_start..];
-
+    // Called only after finding a plausible boundary, never for periods
+    // inside a token. This avoids repeated backward scans of dotted tokens.
+    fn period_can_end(&self, text: &str, pos: usize, next_text: &str) -> bool {
+        let token = text[..pos]
+            .rsplit(|c: char| c.is_whitespace() || "\"'([{“‘«,:;—–".contains(c))
+            .next()
+            .unwrap_or("");
         if token.is_empty() {
             return false;
         }
 
-        // Decimal number or dotted version: "3.14", "1.2.3".
-        let after = &text[pos + 1..];
-        if token.chars().last().is_some_and(|c| c.is_ascii_digit())
-            && after.chars().next().is_some_and(|c| c.is_ascii_digit())
-        {
-            return false;
-        }
-
-        // Single initial: "J." in "J. R. R. Tolkien".
-        let mut token_chars = token.chars();
-        if let (Some(c), None) = (token_chars.next(), token_chars.next()) {
+        let mut chars = token.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
             if c.is_uppercase() {
                 return false;
             }
         }
 
-        // Known abbreviation (case-insensitive, dot-internal ones included).
-        let lowered = token.trim_end_matches('.').to_lowercase();
-        if self.abbreviations.contains(lowered.as_str()) {
+        let normalized: Cow<'_, str> =
+            if token.is_ascii() && !token.bytes().any(|b| b.is_ascii_uppercase()) {
+                Cow::Borrowed(token)
+            } else {
+                Cow::Owned(token.to_lowercase())
+            };
+
+        if self.abbreviations.contains(normalized.as_ref()) {
             return false;
         }
-
+        if self.contextual_defaults && CONTEXTUAL_ABBREVIATIONS.contains(&normalized.as_ref()) {
+            let next_word = next_text
+                .split(|c: char| !c.is_alphabetic())
+                .next()
+                .unwrap_or("");
+            return SENTENCE_STARTERS.contains(&next_word);
+        }
         true
     }
 }
 
-fn push_span(spans: &mut Vec<(usize, usize)>, text: &str, start: usize, end: usize) {
-    let slice = &text[start..end];
-    let trimmed_start = start + (slice.len() - slice.trim_start().len());
-    let trimmed_end = end - (slice.len() - slice.trim_end().len());
-    if trimmed_start < trimmed_end {
-        spans.push((trimmed_start, trimmed_end));
+/// A lazy iterator over sentence byte spans, created by [`Segmenter::span_iter`].
+///
+/// Each item is a pair of exclusive-end byte offsets into the input text.
+/// The iterator can be cloned, and is fused after reaching the end of input.
+#[derive(Clone, Debug)]
+pub struct SpanIter<'a> {
+    segmenter: Segmenter,
+    text: &'a str,
+    cursor: usize,
+}
+
+impl Iterator for SpanIter<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let text = self.text;
+        let options = self.segmenter.options;
+        let (start, _) = scan_whitespace(text, self.cursor);
+        self.cursor = start;
+        if start == text.len() {
+            return None;
+        }
+
+        let mut i = start;
+        while let Some(c) = text[i..].chars().next() {
+            if c.is_whitespace() {
+                let (next, paragraph) = scan_whitespace(text, i);
+                if options.paragraph_boundaries && paragraph {
+                    self.cursor = next;
+                    return Some((start, i));
+                }
+                i = next;
+                continue;
+            }
+            if !is_terminator(c, options) {
+                i += c.len_utf8();
+                continue;
+            }
+
+            let mut end = i + c.len_utf8();
+            let mut strong_unicode = options.unicode_boundaries && is_unicode_terminator(c);
+            while let Some(next) = text[end..].chars().next() {
+                if !is_terminator(next, options) {
+                    break;
+                }
+                strong_unicode |= options.unicode_boundaries && is_unicode_terminator(next);
+                end += next.len_utf8();
+            }
+            let single_period = c == '.' && end == i + 1;
+
+            while let Some(next) = text[end..].chars().next() {
+                if !is_closer(next) {
+                    break;
+                }
+                end += next.len_utf8();
+            }
+
+            let (next, paragraph) = scan_whitespace(text, end);
+            let boundary = next == text.len()
+                || (options.paragraph_boundaries && paragraph)
+                || strong_unicode
+                || (next > end
+                    && text[next..]
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| is_opener(ch, options))
+                    && (!single_period || self.segmenter.period_can_end(text, i, &text[next..])));
+
+            if boundary {
+                self.cursor = next;
+                return Some((start, end));
+            }
+            i = next;
+        }
+
+        self.cursor = text.len();
+        Some((start, start + text[start..].trim_end().len()))
     }
+}
+
+impl FusedIterator for SpanIter<'_> {}
+
+fn normalize_abbreviation(value: &str) -> String {
+    value.trim().trim_end_matches('.').to_lowercase()
+}
+
+fn is_unicode_terminator(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '؟' | '۔' | '।' | '॥')
+}
+
+fn is_terminator(c: char, options: SegmenterOptions) -> bool {
+    matches!(c, '.' | '!' | '?' | '…') || (options.unicode_boundaries && is_unicode_terminator(c))
+}
+
+fn is_closer(c: char) -> bool {
+    "\"')]}”’»」』】）〕〉》〗〙〛".contains(c)
+}
+
+fn is_opener(c: char, options: SegmenterOptions) -> bool {
+    c.is_uppercase()
+        || c.is_ascii_digit()
+        || "\"'([{“‘«「『【（".contains(c)
+        || (options.lowercase_boundaries && c.is_alphabetic())
+}
+
+// Consume whitespace once; CRLF counts as a single line break.
+fn scan_whitespace(text: &str, mut i: usize) -> (usize, bool) {
+    let mut line_breaks = 0u8;
+    let mut prev_cr = false;
+    while let Some(c) = text[i..].chars().next() {
+        if !c.is_whitespace() {
+            break;
+        }
+        match c {
+            '\r' | '\u{2028}' => line_breaks = line_breaks.saturating_add(1),
+            '\n' if !prev_cr => line_breaks = line_breaks.saturating_add(1),
+            '\u{2029}' => line_breaks = line_breaks.saturating_add(2),
+            _ => {}
+        }
+        prev_cr = c == '\r';
+        i += c.len_utf8();
+    }
+    (i, line_breaks >= 2)
 }
 
 /// Convenience: split with the default English segmenter.
 #[must_use]
 pub fn split(text: &str) -> Vec<&str> {
-    let seg = Segmenter::default();
-    let spans = seg.spans(text);
-    spans.into_iter().map(|(s, e)| &text[s..e]).collect()
+    Segmenter::default().sentences(text).collect()
 }
 
 #[cfg(test)]
