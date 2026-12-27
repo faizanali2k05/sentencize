@@ -13,6 +13,9 @@ fn main() {
         }
         let elapsed = start.elapsed();
         let mib = (input.len() * rounds) as f64 / (1024.0 * 1024.0);
-        println!("{name}: {:.2} MiB/s ({elapsed:?})", mib / elapsed.as_secs_f64());
+        println!(
+            "{name}: {:.2} MiB/s ({elapsed:?})",
+            mib / elapsed.as_secs_f64()
+        );
     }
 }
