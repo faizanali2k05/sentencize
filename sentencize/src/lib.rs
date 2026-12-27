@@ -93,21 +93,42 @@ use std::{
 /// Common English abbreviations that normally cannot end a sentence.
 const DEFAULT_ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "rev", "hon", "gen", "col", "sgt", "capt",
-    "lt", "gov", "sen", "rep", "pres", "supt", "det", "vs", "e.g", "i.e", "cf", "al", "dept", "univ",
-    "assn", "bros", "no", "vol", "pp", "fig", "figs", "approx", "est", "min", "max", "misc", "avg",
-    "dist", "ed", "eds", "trans", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
-    "oct", "nov", "dec", "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+    "lt", "gov", "sen", "rep", "pres", "supt", "det", "vs", "e.g", "i.e", "cf", "al", "dept",
+    "univ", "assn", "bros", "no", "vol", "pp", "fig", "figs", "approx", "est", "min", "max",
+    "misc", "avg", "dist", "ed", "eds", "trans", "jan", "feb", "mar", "apr", "jun", "jul", "aug",
+    "sep", "sept", "oct", "nov", "dec", "mon", "tue", "wed", "thu", "fri", "sat", "sun",
 ];
 
 // These abbreviations can occur at the end of a sentence. Use a conservative
 // list of sentence-starting words instead of splitting before every capital.
 const CONTEXTUAL_ABBREVIATIONS: &[&str] = &[
-    "etc", "inc", "ltd", "co", "corp", "a.m", "p.m", "u.s", "u.k", "u.n", "ph.d", "b.a", "m.a", "d.c",
+    "etc", "inc", "ltd", "co", "corp", "a.m", "p.m", "u.s", "u.k", "u.n", "ph.d", "b.a", "m.a",
+    "d.c",
 ];
 
 const SENTENCE_STARTERS: &[&str] = &[
-    "I", "He", "She", "We", "They", "It", "You", "This", "That", "These", "Those", "Then",
-    "However", "Meanwhile", "Next", "Finally", "Afterward", "Therefore", "But", "The", "A", "An",
+    "I",
+    "He",
+    "She",
+    "We",
+    "They",
+    "It",
+    "You",
+    "This",
+    "That",
+    "These",
+    "Those",
+    "Then",
+    "However",
+    "Meanwhile",
+    "Next",
+    "Finally",
+    "Afterward",
+    "Therefore",
+    "But",
+    "The",
+    "A",
+    "An",
 ];
 
 /// Optional boundary rules. All options are disabled by default.
